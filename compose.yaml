@@ -1,0 +1,39 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM debian:bookworm-slim
+        COPY --chmod=755 app /app
+        CMD ["/app"]
+    env_file: .env
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - /app
+        - "--healthcheck"
+      interval: 5s
+      timeout: 5s
+
+  mongo:
+    image: mongo:9
+    profiles:
+      - dev
+    environment:
+      - MONGO_INITDB_DATABASE=vk-videos
+    ports:
+      - 27017:27017
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - "--eval"
+        - db.adminCommand('ping')
+      interval: 5s
+      timeout: 5s
+
+volumes:
+  mongo_data:

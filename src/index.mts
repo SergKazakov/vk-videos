@@ -1,87 +1,46 @@
-import axios, { isAxiosError } from "axios"
-import { MongoBulkWriteError } from "mongodb"
+import { parseArgs } from "node:util"
 
-import { env } from "./env.mts"
-import { type VideoSchema, mongoClient, videoCollection } from "./mongodb.mts"
-import * as vk from "./vk.mts"
+import * as db from "./mongodb.mts"
 
-async function* saveVideos() {
-  const documents: VideoSchema[] = []
+const {
+  values: { healthcheck },
+} = parseArgs({
+  args: Bun.argv,
+  options: { healthcheck: { type: "boolean" } },
+  strict: true,
+  allowPositionals: true,
+})
 
-  const texts: string[] = []
-
-  for await (const { id, ownerId, title } of vk.getNewsfeed()) {
-    documents.push({ _id: { id, ownerId } })
-
-    texts.push(`<a href="https://vk.ru/video${ownerId}_${id}">${title}</a>`)
-  }
-
-  if (documents.length === 0) {
-    return
-  }
-
+if (healthcheck) {
   try {
-    await videoCollection.insertMany(documents, { ordered: false })
-
-    for (const text of texts) {
-      yield text
-    }
-  } catch (error) {
-    if (!(error instanceof MongoBulkWriteError)) {
-      throw error
-    }
-
-    if (error.insertedCount === 0) {
-      return
-    }
-
-    for (const i of Object.keys(error.insertedIds)) {
-      yield texts[Number(i)]
-    }
-  }
-}
-
-const notify = (text: string) =>
-  axios.post(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
-    chat_id: env.CHAT_ID,
-    text,
-    parse_mode: "HTML",
-  })
-
-export const run = async () => {
-  for await (const text of saveVideos()) {
-    try {
-      await notify(text)
-    } catch (error) {
-      if (!isAxiosError<{ parameters: { retry_after: number } }>(error)) {
-        throw error
-      }
-
-      const seconds = error.response?.data?.parameters?.retry_after
-
-      if (typeof seconds !== "number") {
-        throw error
-      }
-
-      await Bun.sleep(seconds * 1000)
-
-      await notify(text)
-    }
-  }
-}
-
-if (import.meta.main) {
-  try {
-    await run()
-  } catch (error) {
-    if (!(error instanceof vk.TokenExpiredError)) {
-      throw error
-    }
-
-    await vk.refreshAccessToken()
-
-    await run()
+    await db.ping()
+  } catch {
+    process.exitCode = 1
   } finally {
-    await mongoClient.close()
+    await db.close()
+  }
+} else {
+  const { setupCron } = await import("./cron/index.mts")
+
+  const stopCron = setupCron()
+
+  let shutdownPromise: Promise<void>
+
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.once(signal, async () => {
+      shutdownPromise ??= (async () => {
+        try {
+          await stopCron()
+        } finally {
+          await db.close()
+        }
+      })()
+
+      try {
+        await shutdownPromise
+      } catch {
+        process.exitCode = 1
+      }
+    })
   }
 }

@@ -1,0 +1,11 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  pipeline:
+    uses: SergKazakov/SergKazakov/.github/workflows/deploy-bun-app-to-vps.yaml@master
+    secrets: inherit
